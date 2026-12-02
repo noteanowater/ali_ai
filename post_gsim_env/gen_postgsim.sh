@@ -4,6 +4,9 @@
 #   1. 按 pattern list 的最后一级名字创建目录，复制 sim_file/ 下全部文件进去，
 #      并把 RUN 改写为:  run postgsim chipset <pattern> s
 #   2. 每个目录开一个新的终端 tab（tab 标题 = 目录名），在该目录下执行 ./RUN
+#      新 tab 继承当前 tab 的全部环境变量 (PATH / LM_LICENSE_FILE / 工具版本等):
+#      脚本启动时把当前环境 dump 到每个目录的 .run_env.sh, 新 tab 先 source 它再跑 RUN,
+#      RUN 用 csh -f 执行 (不读 .cshrc, 避免 .cshrc 把工具选择改掉)
 #
 # 用法:
 #   ./gen_postgsim.sh -f pattern.list            # 从文件读 (每行一个 / 空格分隔均可, # 为注释)
@@ -51,6 +54,13 @@ for p in "$@"; do PATTERNS+=("$p"); done
 BASE_DIR=$(pwd)
 SRC_DIR=$(cd "$SRC_DIR" && pwd)
 RUN_SHELL=${SHELL:-/bin/csh}
+case $(basename "$RUN_SHELL") in
+    csh|tcsh) RUN_CMD="$RUN_SHELL -f ./RUN" ;;   # -f: 不读 .cshrc, 保持继承的环境
+    *)        RUN_CMD="./RUN" ;;
+esac
+
+# 当前环境快照 (去掉与终端/目录相关、不应继承的变量)
+ENV_SNAPSHOT=$(export -p | grep -Ev '^declare -x (PWD|OLDPWD|SHLVL|_|TERM|COLORTERM|WINDOWID|VTE_VERSION|GNOME_TERMINAL_[A-Z_]*|KONSOLE_[A-Z_]*|TERMINATOR_[A-Z_]*)=')
 
 # ---- 1. 建目录 + 复制 + 改写 RUN --------------------------------------------
 DIRS=()
@@ -67,6 +77,7 @@ for pat in "${PATTERNS[@]}"; do
     cp -rp "$SRC_DIR"/. "$dst"/
     echo "run postgsim chipset $pat s" > "$dst/RUN"
     chmod +x "$dst/RUN"
+    echo "$ENV_SNAPSHOT" > "$dst/.run_env.sh"
     echo "CREATE: $name  ->  $(cat "$dst/RUN")"
     DIRS+=("$name")
 done
@@ -75,10 +86,10 @@ done
 [ ${#DIRS[@]} -eq 0 ] && { echo "没有需要执行的目录"; exit 0; }
 
 # ---- 2. 开 tab 执行 ----------------------------------------------------------
-# tab 中执行的命令: 设置标题 -> ./RUN -> 跑完保留一个交互 shell, tab 不会关掉
+# tab 中执行的命令: 载入环境 -> 设置标题 -> RUN -> 跑完保留一个交互 shell, tab 不会关掉
 tab_cmd() {
-    local name=$1
-    echo "$RUN_SHELL -c 'cd $BASE_DIR/$name; printf \"\\033]0;$name\\007\"; ./RUN; exec $RUN_SHELL'"
+    local d="$BASE_DIR/$1"
+    echo "bash -c 'source $d/.run_env.sh; cd $d; printf \"\\033]0;$1\\007\"; $RUN_CMD; exec $RUN_SHELL'"
 }
 
 if [ -z "$TERM_TYPE" ]; then
