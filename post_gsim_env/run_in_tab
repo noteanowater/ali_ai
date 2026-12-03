@@ -1,0 +1,92 @@
+#!/bin/bash
+#==============================================================================
+# run_in_tab - drop-in replacement of "submit": run a command in a NEW terminal
+#              tab on this server instead of submitting it to another server.
+#
+# Usage (run it inside the pattern directory, exactly like submit):
+#   run_in_tab run postgsim 200 verilog/ddr/ddr2_standard1
+#
+# - Tab title: pattern folder name, e.g. ddr2_standard1
+#     (gold/<stage>/<pattern>/<corner>: "_<corner>" is appended when the
+#      corner is not typical, e.g. ddr2_standard1_worst)
+#     Set TAB_TITLE to force a title.
+# - The new tab inherits ALL environment variables of the calling shell:
+#     they are dumped to ./.run_env.sh and sourced in the tab before the run.
+# - Output is shown in the tab and also saved to ./local_run.log
+# - After the run the tab stays open with an interactive shell.
+# - Terminal: auto-detected (gnome-terminal, mate-terminal, konsole,
+#     xfce4-terminal, xterm). Set RUN_IN_TAB_TERM to force one:
+#     gnome | mate | konsole | xfce | xterm
+#==============================================================================
+
+[ $# -eq 0 ] && { sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+
+dir=$(pwd)
+
+# ---- Tab title ---------------------------------------------------------------
+if [ -n "$TAB_TITLE" ]; then
+    title=$TAB_TITLE
+else
+    leaf=$(basename "$dir")
+    parent=$(basename "$(dirname "$dir")")
+    case $leaf in
+        typical)          title=$parent ;;
+        worst|best|wlt|ml) title=${parent}_$leaf ;;
+        *)                title=$leaf ;;
+    esac
+fi
+
+# ---- Snapshot of the current environment (drop terminal specific vars) ------
+export -p | grep -Ev '^declare -x (PWD|OLDPWD|SHLVL|_|TERM|COLORTERM|WINDOWID|VTE_VERSION|GNOME_TERMINAL_[A-Z_]*|KONSOLE_[A-Z_]*|TERMINATOR_[A-Z_]*)=' \
+    > "$dir/.run_env.sh"
+
+# ---- Command to run ----------------------------------------------------------
+# A script in the current dir (e.g. "run") is called as ./run.
+# A csh script without "#!" line is executed with "csh -f" (no .cshrc,
+# so the inherited tool setup is kept).
+prog=$1; shift
+if [ -f "$dir/$prog" ]; then
+    if [ "$(head -c2 "$dir/$prog")" = "#!" ]; then
+        cmd="./$prog"
+    else
+        cmd="csh -f ./$prog"
+    fi
+else
+    cmd=$(printf '%q' "$prog")
+fi
+for a in "$@"; do cmd+=" $(printf '%q' "$a")"; done
+
+# ---- Script executed inside the new tab --------------------------------------
+tab_script="$dir/.run_in_tab.sh"
+cat > "$tab_script" <<EOF
+#!/bin/bash
+source "$dir/.run_env.sh"
+cd "$dir"
+printf '\033]0;%s\007' "$title"
+echo "[\$(date)] $cmd"
+$cmd 2>&1 | tee local_run.log
+echo "[\$(date)] finished: $cmd"
+exec \${SHELL:-/bin/csh}
+EOF
+chmod 755 "$tab_script"
+
+# ---- Open the tab ------------------------------------------------------------
+term=$RUN_IN_TAB_TERM
+if [ -z "$term" ]; then
+    if   command -v gnome-terminal >/dev/null 2>&1; then term=gnome
+    elif command -v mate-terminal  >/dev/null 2>&1; then term=mate
+    elif command -v konsole        >/dev/null 2>&1; then term=konsole
+    elif command -v xfce4-terminal >/dev/null 2>&1; then term=xfce
+    else term=xterm; fi
+fi
+
+case $term in
+    gnome)   gnome-terminal --tab -t "$title" --working-directory="$dir" -e "bash $tab_script" ;;
+    mate)    mate-terminal  --tab -t "$title" --working-directory="$dir" -e "bash $tab_script" ;;
+    konsole) konsole --new-tab -p tabtitle="$title" --workdir "$dir" -e bash "$tab_script" & ;;
+    xfce)    xfce4-terminal --tab -T "$title" --working-directory="$dir" -x bash "$tab_script" ;;
+    *)       xterm -T "$title" -e bash "$tab_script" & ;;   # xterm has no tabs: new window
+esac >/dev/null 2>&1
+
+sleep 1   # keep the tabs in pattern-list order
+echo "Opened tab [$title]: $cmd   (dir: $dir)"
