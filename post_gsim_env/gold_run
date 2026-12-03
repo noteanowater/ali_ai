@@ -1,0 +1,566 @@
+#! /bin/csh -f
+
+#------------------------------------------------------------------------------
+#       Features
+#------------------------------------------------------------------------------
+#  Use pattern list file in GOLD_RUN
+#  Supports rsim, coverage, pregsim, postgsim and postgsim_fba run and check
+#  	Use different pattern list file name in different simulation stage
+#  	Run different corners in different simulation stage
+#  	Request different memory resource in different simulation stage
+#  Supports rsim coverage data merge command generation
+#  Supports submit job number control
+#  Supports automatic working folder creatation
+#
+#  2016-09-26
+#  Supports generate a summary report of simulation result
+#
+#  2017-01-13
+#  Change run to run_$time to have different run script name for each pattern
+#  Update the check script that only check tarmac0 log and SFLASH access log in mips pattern
+#
+#  2017-06-26
+#  Add the black box mode simulation support
+#
+#  2017-07-04
+#  Update to support new simulation environment since s3831
+#  Add variable NEW_SIM_ENV,
+#       0: simulation environment before s3831
+#       1: simulation environment since s3831
+#
+#  2017-07-06
+#  Add the CPU usage information grep of ncvlog, ncelab and ncsim stage in verilog.log
+#  Marked the `define NO_MCU to my_define.v. This define will cause pregsim error
+#
+#  2017-07-07
+#  Add black box simulation option support at pregsim, postgsim and postgsim_fba stage
+#  Add more output message in check operation
+#
+#  2018-03_05
+#  Add DSC nError_rsim Error message check
+#
+#  2019 -06-19
+#  modify "submit -l mem= xx G" to "submit -l mem_free= xx G"
+#
+#  2026-12-03
+#  Add local run mode (RUN_MODE = local, the default):
+#       every pattern runs in the background on THIS server instead of being
+#       submitted to another server with "submit".
+#       - each job inherits the environment of the shell that starts gold_run
+#       - each job is started with nohup, so it keeps running after logout
+#       - stdout/stderr of each job goes to <pattern_dir>/local_run.log
+#       - the number of parallel local jobs is limited by job_num
+#         (default 4, or the 3rd argument); one marker file per running job
+#         is kept in ./.gold_running/
+#  Set RUN_MODE = submit to get the original grid submit behavior back.
+#
+## Usage:
+## gold_run [run|check] [rsim|pregsim|pregsim_bb|postgsim|postgsim_bb|postgsim_fba|postgsim_fba_bb|coverage] [job_num]
+## gold_run run pregsim 8, run pregsim, at most 8 jobs run at the same time
+## gold_run run rsim, run rsim.
+## gold_run run coverage, run rsim coverage.
+## gold_run check rsim, check rsim status.
+
+
+source main_dir.csh
+
+set OUTPUT_FILE	= gold_$2.gold
+set CHECK_FILE	= gold_$2.result
+set SUMMARY_FILE = gold_$2.summary
+set COV_CMD_FILE = cov_cmd.c
+set COV_HEADER = 0
+
+
+#------------------------------------------------------------------------------
+#       Run mode
+#------------------------------------------------------------------------------
+#  local : run every pattern in the background on this server
+#  submit: submit every pattern to the grid (original behavior)
+set RUN_MODE      = local
+set LOCAL_JOB_NUM = 4                   # default max parallel jobs in local mode
+set RUNNING_DIR   = `pwd`/.gold_running  # one marker file per running local job
+
+
+#------------------------------------------------------------------------------
+#       This need to be change for different IP and different stage
+#------------------------------------------------------------------------------
+set BB_LIST 		= C3922_TCF_BB_LIST
+
+if ($2 == pregsim_bb) then
+	set BB_LIST_Port_Force	= C3922_TCF_BB_Port_Force.p
+endif
+if ($2 == postgsim_bb) then
+	set BB_LIST_Port_Force	= C3922_PostGSIM_TCF_BB_Port_Force.p
+endif
+if ($2 == postgsim_fba_bb) then
+	set BB_LIST_Port_Force	= C3922_PostGSIM_FBA_TCF_BB_Port_Force.p
+endif
+
+set NEW_SIM_ENV = 1 # 0: Old simulation environment befor s3831 1: New simulation environment since s3831
+
+#------------------------------------------------------------------------------
+#       Check parameters
+#------------------------------------------------------------------------------
+
+if ($1 == "run") then
+        echo "=========== Gold Run Start =============" >       $OUTPUT_FILE
+else
+        echo "=========== Gold Check Start ===========" >       $CHECK_FILE
+        echo "=========== Gold Summary Start ===========" >     $SUMMARY_FILE
+endif
+
+
+if($1 == "run"  | $1 == "check") then
+else
+        echo "first parameter should be [run/check]"
+        exit
+endif
+
+
+if($2 == "rsim"  | $2 == "pregsim" | $2 == "pregsim_bb" | $2 == "postgsim" | $2 == "postgsim_bb" | $2 == "coverage" | $2 == "postgsim_fba" | $2 == "postgsim_fba_bb") then
+else
+    echo "Second parameter should be [rsim/pregsim/pregsim_bb/postgsim/postgsim_bb/postgsim_fba/postgsim_fba_bb/coverage]"
+    exit
+endif
+
+
+if ($2 == "rsim" | $2 == "coverage") then
+        set submit_arg  = "submit -l mem_free=50G"
+        set job_num = 50
+else
+        set submit_arg  = "submit -l mem_free=50G"
+        set job_num = 30
+endif
+
+if ($RUN_MODE == "local") then
+        set job_num = $LOCAL_JOB_NUM
+endif
+
+if($3 == "") then
+        # Dont change job_num
+else
+    	set job_num = $3
+endif
+
+if ($1 == "run" && $RUN_MODE == "local") then
+        mkdir -p $RUNNING_DIR
+        set n = `ls $RUNNING_DIR | wc -l`
+        if ($n > 0) then
+                echo "WARNING: $n local job(s) already running (see $RUNNING_DIR)"
+                echo "         If they are stale (job was killed), remove the marker files."
+        endif
+        echo "Local run mode: at most $job_num job(s) run at the same time"
+endif
+
+set ip_list = chipset
+#set ip_list = 31070000000000		# this need to be change for different IP and different SoC
+#set ip_list = 40000		# this need to be change for different IP and different SoC
+
+if (-e typical.v) then
+else
+    touch  typical.v
+    echo \`undef TYPICAL 	>> typical.v
+    echo \`undef MAXIMUM 	>> typical.v
+    echo \`undef MINIMUM 	>> typical.v
+    echo \`undef WLT 		>> typical.v
+    echo \`define TYPICAL 	>> typical.v
+endif
+if (-e best.v) then
+else
+    touch  best.v
+    echo \`undef TYPICAL 	>> best.v
+    echo \`undef MAXIMUM 	>> best.v
+    echo \`undef MINIMUM 	>> best.v
+    echo \`undef WLT 		>> best.v
+    echo \`define MINIMUM 	>> best.v
+endif
+if (-e wlt.v) then
+else
+    touch  wlt.v
+    echo \`undef TYPICAL 	>> wlt.v
+    echo \`undef MAXIMUM 	>> wlt.v
+    echo \`undef MINIMUM 	>> wlt.v
+    echo \`undef WLT 		>> wlt.v
+    echo \`define WLT 		>> wlt.v
+endif
+if (-e worst.v) then
+else
+    touch  worst.v
+    echo \`undef TYPICAL 	>> worst.v
+    echo \`undef MAXIMUM 	>> worst.v
+    echo \`undef MINIMUM 	>> worst.v
+    echo \`undef WLT 		>> worst.v
+    echo \`define MAXIMUM 	>> worst.v
+endif
+
+if (-e ml.v) then
+else
+    touch  ml.v
+    echo \`undef TYPICAL 	>> ml.v
+    echo \`undef MAXIMUM 	>> ml.v
+    echo \`undef MINIMUM 	>> ml.v
+    echo \`undef WLT 		>> ml.v
+    echo \`undef MAXIMUM 	>> ml.v
+    echo \`define ML     	>> ml.v
+    echo \`define ML_CORNER >> ml.v
+
+endif
+
+
+if (-e run) then
+else
+    cp -f $home_dir/rsim/script/run ./
+endif
+if (-e my_define.v) then
+else
+    cp -f $home_dir/rsim/script/my_define.v ./
+endif
+if (-e my_local.p) then
+else
+    cp -f $home_dir/rsim/script/my_local.p ./
+endif
+if (-e dump.v) then
+else
+    cp -f $home_dir/rsim/script/dump.v ./
+endif
+if (-e main_dir.csh) then
+else
+    cp -f $home_dir/script/main_dir.csh ./
+endif
+if (-e check_job) then
+else
+    cp -f $home_dir/rsim/script/check_job ./
+endif
+
+if ($2 == "rsim" | $2 == "coverage") then
+	set pattern_list_file = "rsim_patterns.txt"
+else if ($2 == "pregsim" | $2 == "pregsim_bb") then
+	set pattern_list_file = "pregsim_patterns.txt"
+else if ($2 == "postgsim" | $2 == "postgsim_bb") then
+	set pattern_list_file = "postgsim_patterns.txt"
+else if ($2 == "postgsim_fba" | $2 == "postgsim_fba_bb") then
+	set pattern_list_file = "postgsim_fba_patterns.txt"
+endif
+
+set corners = (typical)
+if ($2 =~ "postgsim_fba*") then
+        set corners = (worst best wlt typical ml)
+endif
+if ($2 == "postgsim" | $2 == "postgsim_bb") then
+       	set corners = (best)
+       	#set corners = (ml)
+endif
+#if ($2 == "pregsim") then
+#       	set corners = (wlt)
+#endif
+
+set	open_pattern	= 0
+set	going_pattern	= 0
+set	pass_pattern	= 0
+set	fail_pattern	= 0
+
+foreach	i	(`cat $pattern_list_file`)
+	#======================================================================
+	#	Run W/T/B case of the postgsim
+	#======================================================================
+	foreach j 	( $corners )
+		# The Normal Mode Test
+		if ($2 =~ "postgsim*") then
+			# only use corner in postgsim stage.
+                	set pattern_dir = gold/$2/$i/$j
+                else
+			# In RSIM and PreGSIM stage, dont need to define corner
+                	set pattern_dir = gold/$2/$i
+                endif
+
+		if ($COV_HEADER == 0) then
+		  	if (-e $COV_CMD_FILE) then
+		  		\rm -f $COV_CMD_FILE
+		  	endif
+			#------------------------------------------------------
+			#	Check the folder of cov_work
+			#------------------------------------------------------
+			if (-d cov_work) then
+			else
+		  		mkdir cov_work
+			endif
+			echo "set_dut_module CORE"  					> $COV_CMD_FILE
+		  	echo "load_test     ./$pattern_dir/cov_work/scope/CORE " 	>> $COV_CMD_FILE
+			echo "merge -code -toggle   \ "					>> $COV_CMD_FILE
+		  	set COV_HEADER = 1
+		endif
+
+	  	echo "./$pattern_dir/cov_work/scope/CORE \ " >> $COV_CMD_FILE
+
+		if ($1 == "run") then
+		      	mkdir -p 		$pattern_dir
+		      	cp -f ./run         	$pattern_dir
+            		cp -f ./main_dir.csh    $pattern_dir
+            		cp -f ./dump.v         	$pattern_dir
+            		cp -f ./my_define.v    	$pattern_dir
+            		cp -f ./my_local.p      $pattern_dir
+
+			if($NEW_SIM_ENV == 1) then
+                                cp -f ./run_cfg         	$pattern_dir
+                                cp -f ./cfg.csh         	$pattern_dir
+                                cp -f ./run_ip_top      	$pattern_dir
+                                cp -f ./ncverilog.c     	$pattern_dir
+                                cp -f ./run_ip_example  	$pattern_dir
+				cp -f ./timescale_empty.v 	$pattern_dir
+				cp -f ./pinmux_setting.v        $pattern_dir
+                        endif
+
+			if ($2 =~ "*_bb") then
+            			cp -f ./run_bb     		$pattern_dir
+            			cp -f ./bb_option.c     	$pattern_dir
+            			cp -f ./$BB_LIST   		$pattern_dir
+            			cp -f ./$BB_LIST_Port_Force   	$pattern_dir
+			endif
+
+			if ($2 == "postgsim" | $2 == "postgsim_fba") then
+                		cat $j.v 	>> $pattern_dir/my_define.v
+			endif
+
+			if ($2 == "coverage") then
+				cp -f ./cov.tcl			$pattern_dir
+				cp -f ./cov.cf			$pattern_dir
+			endif
+			#echo \`define NO_MCU	>> $pattern_dir/my_define.v
+
+		      	set cur_dir     = `pwd`
+		      	cd $pattern_dir
+
+		      	#echo	"define SDRAM_RESET_SKIP for SOUTH_BRDG patterns"
+		      	#echo	\`define SDRAM_RESET_SKIP	>> my_define.v
+
+		      	#------------------------------------------------------
+		      	#	Check if it is the uart3 patterns
+		      	#------------------------------------------------------
+		      	#if ($i =~ *uart3*) then
+			#	echo "define UART3_TEST for uart3 patterns"
+			#	echo \`define UART3_TEST	>> my_define.v
+		      	#endif
+		      	#------------------------------------------------------
+		      	#	Check if it is the verilog
+		      	#------------------------------------------------------
+		      	#if ($i =~ *verilog*) then
+				#	echo "define DDR3 for verilog patterns"
+				#	echo \`define DDR3	>> my_define.v
+		      	#endif
+
+                      	set temp = `date +%H%M%S`
+			#------------------------------------------------------
+			# check if need to run with black box options
+			#------------------------------------------------------
+			if ($2 =~ *bb*) then
+				\cp run_bb run_bb_$temp
+                      		set run_cmd = run_bb_$temp
+				cat $BB_LIST_Port_Force		>> my_local.p
+			else
+				\cp run run_$temp
+                      		set run_cmd = run_$temp
+			endif
+
+			#------------------------------------------------------
+			# Arguments of the run script for this stage
+			#------------------------------------------------------
+		      	if($2 == "rsim") then
+				set sim_args = (rsim $ip_list $i)
+		      	else if ($2 == "coverage") then
+				set sim_args = (rsim $ip_list $i cov)
+	    	      	else if ($2 =~ *pregsim*) then
+				set sim_args = (pregsim $ip_list $i)
+		      	else if ($2 =~ *postgsim*) then
+				set sim_args = (postgsim $ip_list $i)
+		      	endif
+
+			# RUN: re-run this pattern by hand in its own folder
+			echo "run $sim_args" > RUN
+			dos2unix RUN >& /dev/null
+			chmod 777 RUN
+
+			if ($RUN_MODE == "submit") then
+				#----------------------------------------------
+				# Submit to the grid (original behavior)
+				#----------------------------------------------
+				$submit_arg $run_cmd $sim_args | tee -a  $cur_dir/$OUTPUT_FILE
+				sleep 30
+			else
+				#----------------------------------------------
+				# Run in the background on this server
+				#   marker file exists while the job is running
+				#   local_run.csh: wrapper that runs the job and
+				#                  removes the marker when done
+				#----------------------------------------------
+				set marker = $RUNNING_DIR/`echo $pattern_dir | sed 's#/#__#g'`
+				echo "`date`  $pattern_dir" > $marker
+
+				echo "#\!/bin/csh -f"				>  local_run.csh
+				echo "cd `pwd`"					>> local_run.csh
+				echo "./$run_cmd $sim_args < /dev/null >& local_run.log"	>> local_run.csh
+				echo "rm -f $marker"				>> local_run.csh
+				chmod 755 local_run.csh
+
+				nohup csh -f ./local_run.csh >& /dev/null &
+
+				echo "Local job started: ./$run_cmd $sim_args  (log: $pattern_dir/local_run.log)" | tee -a  $cur_dir/$OUTPUT_FILE
+				sleep 5
+			endif
+
+		      	cd $cur_dir
+		      	echo "----- The Pattern: $pattern_dir submitted at `date`" >> $OUTPUT_FILE
+		      	echo "----- The Pattern: $pattern_dir submitted at `date`"
+		      	echo "" >> $OUTPUT_FILE
+
+                      	#--------------------------------------------------------------
+                      	# Wait while the number of running jobs is above job_num
+                      	#   submit mode: count jobs in the grid queue (check_job)
+                      	#   local mode : count marker files of running local jobs
+                      	#--------------------------------------------------------------
+			if ($RUN_MODE == "submit") then
+                      		set n = `check_job`
+			else
+                      		set n = `ls $RUNNING_DIR | wc -l`
+			endif
+			if ($n >= $job_num && $RUN_MODE == "local") then
+				echo "$n local job(s) running, waiting for a free slot ..."
+			endif
+                      	while (($RUN_MODE == "submit" && $n > $job_num) || ($RUN_MODE == "local" && $n >= $job_num))
+                            	sleep 60                        # Wait for 60 seconds
+				if ($RUN_MODE == "submit") then
+                            		set n = `check_job`     # Check the submitted jobs
+				else
+                            		set n = `ls $RUNNING_DIR | wc -l`
+				endif
+                      	end
+
+		else if($1 == "check") then
+                      	echo "" >> $CHECK_FILE
+                      	echo "" >> $CHECK_FILE
+                      	echo "----- Checking the result of pattern $pattern_dir -----"
+                      	echo "--------------------------------------------------------------------------------" >> $CHECK_FILE
+                      	echo "----- Verilog.log of pattern $pattern_dir -----" >> $CHECK_FILE
+                      	echo "--------------------------------------------------------------------------------" >> $CHECK_FILE
+		      	echo ""						>> $CHECK_FILE
+		      	echo "------------------------The verilog.log----------------" >> $CHECK_FILE
+                      	tail $pattern_dir/verilog.log  			>> $CHECK_FILE
+
+		      	if ($i =~ "mips*") then
+		      		echo ""						>> $CHECK_FILE
+		      		echo "------------------------The SFLASH_ACCESS.rpt----------------" >> $CHECK_FILE
+                      		tail $pattern_dir/SFLASH_ACCESS.rpt -n 10 	>> $CHECK_FILE
+		      		echo ""						>> $CHECK_FILE
+		      		echo ""						>> $CHECK_FILE
+		      	endif
+		      	echo ""						>> $CHECK_FILE
+		      	grep "xmsdfc:" $pattern_dir/verilog.log -a3	>> $CHECK_FILE
+		      	grep 'xcelium> exit' $pattern_dir/verilog.log -a5	>> $CHECK_FILE
+                      	grep Error_T2 $pattern_dir/verilog.log 		>> $CHECK_FILE
+                      	grep nError_rsim $pattern_dir/verilog.log 		>> $CHECK_FILE
+                      	grep "Kilopass OTP: ERROR" $pattern_dir/verilog.log >> $CHECK_FILE
+                      	grep "TPS ERROR:" $pattern_dir/verilog.log >> $CHECK_FILE
+		      	#grep Info $pattern_dir/verilog.log 		>> $CHECK_FILE
+		      	echo ""						>> $CHECK_FILE
+		      	#if ($i =~ "mips*") then
+		      	#		echo "------------------------The tarmac_cluster0_cpu0.log----------------" >> $CHECK_FILE
+		      	#		tail $pattern_dir/tarmac_cluster0_cpu0.log	>> $CHECK_FILE
+                      	#		echo "" >> $CHECK_FILE
+                      	#		echo "" >> $CHECK_FILE
+		      	#endif
+		      	echo "------------------------CRYPTO_DSC IO----------------" >> $CHECK_FILE
+                      	grep 'CRYPTO_DSC IO' $pattern_dir/verilog.log 		>> $CHECK_FILE
+		      	echo ""						>> $CHECK_FILE
+		      	echo ""						>> $CHECK_FILE
+		      	echo "------------------------The CPU usage----------------" >> $CHECK_FILE
+                      	grep total $pattern_dir/verilog.log | grep -v sdf >> $CHECK_FILE
+		      	echo ""						>> $CHECK_FILE
+		      	echo ""						>> $CHECK_FILE
+                      	#echo "--------------------------------------------------------------------------------" >> $CHECK_FILE
+                      	#echo "----- my_define.v of pattern $pattern_dir -----" >> $CHECK_FILE
+                      	#echo "--------------------------------------------------------------------------------" >> $CHECK_FILE
+		      	#cat  $pattern_dir/my_define.v >> $CHECK_FILE
+                      	#echo "" >> $CHECK_FILE
+                      	#echo "" >> $CHECK_FILE
+                      	#echo "--------------------------------------------------------------------------------" >> $CHECK_FILE
+                      	#echo "----- my_local.p of pattern $pattern_dir -----" >> $CHECK_FILE
+                      	#echo "--------------------------------------------------------------------------------" >> $CHECK_FILE
+		      	#cat  $pattern_dir/my_local.p  >> $CHECK_FILE
+                      	#echo "" >> $CHECK_FILE
+                      	#echo "" >> $CHECK_FILE
+
+
+
+#                      	echo "--------------------------------------------------------------------------------" >> $SUMMARY_FILE
+#                      	echo "----- Pattern $pattern_dir status is -----" >> $SUMMARY_FILE
+#                      	echo "--------------------------------------------------------------------------------" >> $SUMMARY_FILE
+		      	set no_Log = 0;
+			if (-f $pattern_dir/verilog.log) then
+				#printf "Log File exist\n";
+			else
+				printf "Error_T2: Log file doesn't exist\n"
+				echo "Error_T2: Log file doesn't exist  $pattern_dir -----" >> $CHECK_FILE
+				@ no_Log++;
+			endif
+
+			set finish_line = `grep 'xcelium> exit' $pattern_dir/verilog.log | wc -l`
+			set no_E_ = `grep "\-E\-" $pattern_dir/verilog.log |wc -l`
+			set no_ncelab_err = `grep '*E' $pattern_dir/verilog.log | grep -v RNFNSH | wc -l`
+			set no_Error_T2 = `\grep Error_T2 $pattern_dir/verilog.log | wc -l`
+			set no_DSC_Error = `\grep nError_rsim $pattern_dir/verilog.log | wc -l`
+			set no_OTP_Error = `\grep 'Kilopass OTP: ERROR' $pattern_dir/verilog.log | wc -l`
+			set no_TPS_ERROR = `\grep 'TPS ERROR:' $pattern_dir/verilog.log | wc -l`
+			set no_error = 0
+			@ no_error  = ${no_E_} + ${no_ncelab_err} + ${no_Error_T2} + ${no_OTP_Error} + ${no_DSC_Error} + ${no_TPS_ERROR}
+			#echo $no_error
+
+			if ( $no_Log != 0) then
+				printf	"$i $j Open\n"		>> $SUMMARY_FILE
+				printf	"Open\n"
+				@ open_pattern++
+			else if ( $finish_line == 0) then
+				if ($no_ncelab_err == 0) then
+					printf "$i $j Going\n"	>> $SUMMARY_FILE
+					printf "Going\n"
+					@ going_pattern++
+				else
+					printf "$i $j Fail\n"	>> $SUMMARY_FILE
+					printf "Fail\n"
+					echo "no_ncelab_err is $no_ncelab_err"
+					@ fail_pattern++
+				endif
+			else if ( $no_error == 0 ) then
+				printf "$i $j Pass\n"	>> $SUMMARY_FILE
+				printf "Pass\n"
+				@ pass_pattern++
+			else
+				printf "$i $j Fail\n"	>> $SUMMARY_FILE
+				printf "Fail\n"
+				@ fail_pattern++
+			endif
+			printf "\n"	>> $SUMMARY_FILE
+			printf "\n"
+		else
+			echo "Input Error"
+		      	echo "Command usage: GOLD_RUN  [run | check]"
+		endif
+	end		# end of the best/typical/worst mode loop
+end
+
+if ($1 == check) then
+	printf "passed pattern: $pass_pattern, failed pattern: $fail_pattern, going pattern: $going_pattern, open pattern: $open_pattern\n"
+endif
+
+if ($1 == "run" && $RUN_MODE == "local") then
+	echo ""
+	echo "All patterns started. Running local jobs: `ls $RUNNING_DIR | wc -l`"
+	echo "  list running jobs : ls $RUNNING_DIR"
+	echo "  check results     : gold_run check $2"
+endif
+
+#------------------------------------------------------------------------------
+#	The end of the coverage command file
+#------------------------------------------------------------------------------
+#	echo "" 		>> $COV_CMD_FILE
+	echo "-output ./cov_work/CORE" >>$COV_CMD_FILE
+#	echo "union all.cov"	>> $COV_CMD_FILE
+	echo "view_graphic"	>> $COV_CMD_FILE

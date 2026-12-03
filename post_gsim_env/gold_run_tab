@@ -1,0 +1,577 @@
+#! /bin/csh -f
+## Usage:
+## gold_run [run|check] [rsim|pregsim|postgsim|coverage] [job_num]
+## gold_run run pregsim 8, run all pattern in pregsim, the submit job num need less than 8 
+## gold_run run rsim, run all pattern in rsim.
+## gold_run run coverage, run all pattern in rsim coverage.
+## gold_run check check all the patterns result.
+##
+## 2026-12-03: every job is run in a NEW TERMINAL TAB on this server instead of
+##             being submitted to another server (see "submit_arg" below).
+##             Needs the helper script "run_in_tab" in the same folder.
+
+source main_dir.csh
+
+set OUTPUT_FILE	= gold_$2.gold
+set CHECK_FILE	= gold_$2.result
+set COV_CMD_FILE = cov_cmd.c
+set COV_HEADER = 0
+set ip_sel = 200
+set re_run =  1 
+
+#set submit_arg  = "submit -l arch=glinux"
+#set submit_arg  = "submit -l arch=lx24-amd64"
+#set submit_arg  = "submit -l mem=50G"
+#set submit_arg  = "submit -l hostname=amd112"
+#set submit_arg  = "submit"
+
+#------------------------------------------------------------------------------
+# Run every job in a new terminal tab on this server instead of "submit".
+# run_in_tab takes the same arguments as submit, so all the submit calls below
+# (run and the automatic re-run in check) now open a tab.
+# Tab title = pattern folder name. The tab inherits the current environment.
+# To go back to the grid: comment the 2 lines below and enable "submit" above.
+#------------------------------------------------------------------------------
+set submit_arg  = "$cwd/run_in_tab"
+if (! -x $cwd/run_in_tab) then
+	echo "ERROR: $cwd/run_in_tab not found or not executable"
+	exit 1
+endif
+
+if ($1 == "run") then
+	echo "=========== Gold Run Start =============" > 	$OUTPUT_FILE
+else
+	echo "=========== Gold Check Start ===========" > 	$CHECK_FILE
+endif
+
+
+if($1 == "run"  | $1 == "check") then
+else
+	echo "first parameter should be [run/check]"
+	exit
+endif
+if($2 == "rsim"  | $2 == "pregsim" | $2 == "postgsim" | $2 == "postgsim_fba" |$2 == "coverage") then
+else
+    echo "Second parameter should be [rsim/pregsim/postgsim/postgsim_fba/coverage]"
+    exit
+endif
+
+if($3 == "") then
+    set job_num = 145
+else
+    set job_num = $3
+    echo "set job_num to $job_num "
+
+endif
+
+
+if (-e typical.v) then
+else
+    touch  typical.v
+    echo \`undef TYPICAL 	>> typical.v
+    echo \`undef MAXIMUM 	>> typical.v
+    echo \`undef MINIMUM 	>> typical.v
+    echo \`undef WLT 		>> typical.v
+    echo \`define TYPICAL 	>> typical.v    
+endif
+if (-e best.v) then
+else
+    touch  best.v
+    echo \`undef TYPICAL 	>> best.v
+    echo \`undef MAXIMUM 	>> best.v
+    echo \`undef MINIMUM 	>> best.v
+    echo \`undef WLT 		>> best.v
+    echo \`define MINIMUM 	>> best.v    
+endif
+if (-e wlt.v) then
+else
+    touch  wlt.v
+    echo \`undef TYPICAL 	>> wlt.v
+    echo \`undef MAXIMUM 	>> wlt.v
+    echo \`undef MINIMUM 	>> wlt.v
+    echo \`undef WLT 		>> wlt.v
+    echo \`define WLT 		>> wlt.v    
+endif
+if (-e worst.v) then
+else
+    touch  worst.v
+    echo \`undef TYPICAL 	>> worst.v
+    echo \`undef MAXIMUM 	>> worst.v
+    echo \`undef MINIMUM 	>> worst.v
+    echo \`undef WLT 		>> worst.v
+    echo \`define MAXIMUM 	>> worst.v    
+endif
+
+
+if (-e run) then
+else
+    cp -f $home_dir/rsim/script/run ./
+endif
+if (-e my_define.v) then
+else
+    cp -f $home_dir/rsim/script/my_define.v ./
+endif
+if (-e my_local.p) then
+else
+    cp -f $home_dir/rsim/script/my_local.p ./
+endif
+if (-e dump.v) then
+else
+    cp -f $home_dir/rsim/script/dump.v ./
+endif
+if (-e main_dir.csh) then
+else
+    cp -f $home_dir/script/main_dir.csh ./
+endif
+if (-e check_job) then
+else
+    cp -f $home_dir/rsim/script/check_job ./
+endif
+
+if ($2 == "rsim" | $2 == "coverage") then
+	set pattern_list_file = "rsim_pat_list.txt"
+        set corners           = (typical)
+else if ($2 == "pregsim") then
+	set pattern_list_file = "pregsim_pat_list.txt"
+        set corners           = (typical)
+else if ($2 == "postgsim") then
+	set pattern_list_file = "postgsim_pat_list.txt"
+        set corners           = (typical)
+else if ($2 == "postgsim_fba") then
+	set pattern_list_file = "postgsim_fba_pat_list.txt"
+       set corners           = (worst best wlt typical)
+endif
+
+foreach	i	(`cat $pattern_list_file`)
+	#======================================================================
+	#	Run W/T/B case of the postgsim
+	#======================================================================
+	foreach j 	( $corners )		
+		# The Normal Mode Test
+		if (1) then
+		  set pattern_dir = gold/$2/$i/$j
+		  if ($COV_HEADER == 0) then
+		  	if (-e $COV_CMD_FILE) then
+		  		\rm -f $COV_CMD_FILE
+		  	endif
+			#------------------------------------------------------
+			#	Check the folder of cov_work
+			#------------------------------------------------------
+			if (-d cov_work) then
+			else
+		  		mkdir cov_work
+			endif
+			echo "set_dut_module S3922"  > $COV_CMD_FILE
+		  	echo "load_test     ./$pattern_dir/cov_work/design/CHIP " >> $COV_CMD_FILE
+			echo "merge -code -toggle   \ ">> $COV_CMD_FILE
+		  	set COV_HEADER = 1
+		  endif
+	  	  echo "./$pattern_dir/cov_work/design/CHIP \ " >> $COV_CMD_FILE
+		  if ($1 == "run") then
+		      	mkdir -p 		       $pattern_dir
+		      	cp -f ./run             $pattern_dir
+            		cp -f ./main_dir.csh    $pattern_dir
+            		cp -f ./dump.v          $pattern_dir
+            		cp -f ./my_define.v     $pattern_dir
+            		cp -f ./my_local.p      $pattern_dir
+
+	                if ($j == "typical") then
+	                	cat typical.v 		> $pattern_dir/my_define_tmp.v
+                                cat my_define.v         >>$pattern_dir/my_define_tmp.v
+                                mv $pattern_dir/my_define_tmp.v $pattern_dir/my_define.v
+	                endif
+	                if ($j == "worst") then
+	                	cat worst.v 		> $pattern_dir/my_define_tmp.v
+                                cat my_define.v         >>$pattern_dir/my_define_tmp.v
+                                mv $pattern_dir/my_define_tmp.v $pattern_dir/my_define.v
+	                endif
+	                if ($j == "wlt") then
+	                	cat wlt.v 		> $pattern_dir/my_define_tmp.v
+                                cat my_define.v         >>$pattern_dir/my_define_tmp.v
+                                mv $pattern_dir/my_define_tmp.v $pattern_dir/my_define.v
+	                endif
+	                if ($j == "best") then
+	                	cat best.v 		> $pattern_dir/my_define_tmp.v
+	                        cat my_define.v         >>$pattern_dir/my_define_tmp.v
+                                mv $pattern_dir/my_define_tmp.v $pattern_dir/my_define.v
+                        endif
+
+
+		      set cur_dir     = `pwd`
+		      cd $pattern_dir
+
+		      #echo	"define SDRAM_RESET_SKIP for SOUTH_BRDG patterns"
+		      echo	\`define SDRAM_RESET_SKIP	>> my_define.v
+
+		      #------------------------------------------------------
+		      #	Check if it is the uart3 patterns
+		      #------------------------------------------------------
+		      if ($i =~ *uart3*) then
+				echo "define UART3_TEST for uart3 patterns"
+				echo \`define UART3_TEST	>> my_define.v
+		      endif
+
+		      # $submit_arg opens a new tab and runs the job there.
+		      # RUN holds the plain run command (no submit), so ./RUN
+		      # re-runs the pattern in the current terminal.
+		      if($2 == "rsim") then
+				$submit_arg run rsim $ip_sel $i s | tee -a  $cur_dir/$OUTPUT_FILE						
+                                echo "run rsim $ip_sel $i s" > RUN
+                                chmod 744 RUN
+		      else if ($2 == "coverage") then
+				$submit_arg run rsim $ip_sel $i cov | tee -a  $cur_dir/$OUTPUT_FILE												
+                                echo "run rsim $ip_sel $i cov" > RUN
+                                chmod 744 RUN
+	    	      else if ($2 =~ *pregsim*) then
+				$submit_arg run pregsim $ip_sel $i | tee -a  $cur_dir/$OUTPUT_FILE						
+                                echo "run pregsim $ip_sel $i" > RUN
+                                chmod 744 RUN
+		      else if ($2 =~ *postgsim*) then
+				$submit_arg run postgsim $ip_sel $i | tee -a  $cur_dir/$OUTPUT_FILE
+                                echo "run postgsim $ip_sel $i" > RUN
+                                chmod 744 RUN
+		      endif	
+
+		      cd $cur_dir
+		      echo "----- The Pattern: $pattern_dir submitted at `date`" >> $OUTPUT_FILE
+		      echo "----- The Pattern: $pattern_dir submitted at `date`"
+		      echo "" >> $OUTPUT_FILE
+
+                      #--------------------------------------------------------------
+                      # Check if user has more than 5 jobs in the queue, then pending the following jobs
+                      #--------------------------------------------------------------
+                      set n = `check_job`
+                      while ($n > $job_num)
+                            sleep 60                                # Wait for 60 seconds
+                            set n = `check_job`             # Check the submitted jobs
+                      end
+
+		  else if($1 == "check") then
+                      echo "" >> $CHECK_FILE
+                      echo "" >> $CHECK_FILE
+                      echo "----- Checking the result of pattern $pattern_dir -----"
+                      echo "--------------------------------------------------------------------------------" >> $CHECK_FILE
+                      echo "----- Verilog.log of pattern $pattern_dir -----" >> $CHECK_FILE
+                      echo "--------------------------------------------------------------------------------" >> $CHECK_FILE
+                      tail $pattern_dir/verilog.log -n 35 	>> $CHECK_FILE
+                      if($? == "0") then
+                         grep Error_T2 $pattern_dir/verilog.log 	>> $CHECK_FILE
+                         grep Info $pattern_dir/verilog.log 	>> $CHECK_FILE
+                         echo "" >> $CHECK_FILE
+                         echo "" >> $CHECK_FILE
+			 grep "*E" $pattern_dir/verilog.log >> RUN
+			 if($? == "0") then
+			    echo "The pattern $pattern_dir is compile error, Please check the pattern or run env...!"
+			    echo "The pattern $pattern_dir is compile error, Please check the pattern or run env...!" >> RUN
+			    endif
+                            grep "Open failed on file " $pattern_dir/verilog.log 
+			    if($? == "0") then
+			    echo "The pattern $pattern_dir is droped, it will be re-run!"
+			    echo "The pattern $pattern_dir is droped, it will be re-run!" >> RUN
+			    set cur_dir     = `pwd`
+
+			    cd $pattern_dir
+			    #echo   "define SDRAM_RESET_SKIP for SOUTH_BRDG patterns"
+			    echo    \`define SDRAM_RESET_SKIP       >> my_define.v
+			    
+                            if($2 == "rsim") then
+                              	#set job_num = 30
+                              	$submit_arg run rsim $ip_sel $i | tee -a  $cur_dir/$OUTPUT_FILE						
+                            else if ($2 == "coverage") then
+                              	#set job_num = 20
+                              	$submit_arg run rsim $ip_sel $i cov | tee -a  $cur_dir/$OUTPUT_FILE							
+                            else if ($2 =~ *pregsim*) then
+                              	# Need to include PMU in pregsim for IR pin input
+                              	#set job_num = 10
+                              	$submit_arg run pregsim $ip_sel $i | tee -a  $cur_dir/$OUTPUT_FILE						
+                            else if ($2 =~ *postgsim*) then
+                              	#set job_num = 20
+                              	$submit_arg run postgsim $ip_sel $i | tee -a  $cur_dir/$OUTPUT_FILE
+                         endif	
+
+                         cd $cur_dir
+                         echo "----- The Pattern: $pattern_dir submitted at `date`" >> $OUTPUT_FILE
+                         echo "----- The Pattern: $pattern_dir submitted at `date`"
+                         echo "" >> $OUTPUT_FILE
+			 endif
+#jim add 
+                         grep "F,WKNOLK" $pattern_dir/verilog.log >> RUN
+			 if($? == "0") then
+			     echo "The pattern $pattern_dir is Failed to get a Exclusive lock on file, it will be re-run!"
+			     echo "The pattern $pattern_dir is Failed to get a Exclusive lock on file, it will be re-run!" >> RUN
+			     set cur_dir     = `pwd`
+
+			     cd $pattern_dir
+			     #echo   "define SDRAM_RESET_SKIP for SOUTH_BRDG patterns"
+			     echo    \`define SDRAM_RESET_SKIP       >> my_define.v
+			     
+                             if($2 == "rsim") then
+                               	#set job_num = 30
+                               	$submit_arg run rsim $ip_sel $i | tee -a  $cur_dir/$OUTPUT_FILE						
+                             else if ($2 == "coverage") then
+                               	#set job_num = 20
+                               	$submit_arg run rsim $ip_sel $i cov | tee -a  $cur_dir/$OUTPUT_FILE							
+                             else if ($2 =~ *pregsim*) then
+                               	# Need to include PMU in pregsim for IR pin input
+                               	#set job_num = 10
+                               	$submit_arg run pregsim $ip_sel $i | tee -a  $cur_dir/$OUTPUT_FILE						
+                             else if ($2 =~ *postgsim*) then
+                               	#set job_num = 20
+                               	$submit_arg run postgsim $ip_sel $i | tee -a  $cur_dir/$OUTPUT_FILE
+                             endif	
+                            cd $cur_dir
+                            echo "----- The Pattern: $pattern_dir submitted at `date`" >> $OUTPUT_FILE
+                            echo "----- The Pattern: $pattern_dir submitted at `date`"
+                            echo "" >> $OUTPUT_FILE
+			 endif
+
+
+
+
+#jim add end 
+                         grep "lic_error" $pattern_dir/verilog.log >> RUN
+			 if($? == "0") then
+			     echo "The pattern $pattern_dir is lic_error, it will be re-run!"
+			     echo "The pattern $pattern_dir is lic_error, it will be re-run!" >> RUN
+			     set cur_dir     = `pwd`
+
+			     cd $pattern_dir
+			     #echo   "define SDRAM_RESET_SKIP for SOUTH_BRDG patterns"
+			     echo    \`define SDRAM_RESET_SKIP       >> my_define.v
+			     
+                             if($2 == "rsim") then
+                               	#set job_num = 30
+                               	$submit_arg run rsim $ip_sel $i | tee -a  $cur_dir/$OUTPUT_FILE						
+                             else if ($2 == "coverage") then
+                               	#set job_num = 20
+                               	$submit_arg run rsim $ip_sel $i cov | tee -a  $cur_dir/$OUTPUT_FILE							
+                             else if ($2 =~ *pregsim*) then
+                               	# Need to include PMU in pregsim for IR pin input
+                               	#set job_num = 10
+                               	$submit_arg run pregsim $ip_sel $i | tee -a  $cur_dir/$OUTPUT_FILE						
+                             else if ($2 =~ *postgsim*) then
+                               	#set job_num = 20
+                               	$submit_arg run postgsim $ip_sel $i | tee -a  $cur_dir/$OUTPUT_FILE
+                             endif	
+
+                            cd $cur_dir
+                            echo "----- The Pattern: $pattern_dir submitted at `date`" >> $OUTPUT_FILE
+                            echo "----- The Pattern: $pattern_dir submitted at `date`"
+                            echo "" >> $OUTPUT_FILE
+			 endif
+
+                      else if($re_run) then
+		         echo "The pattern $pattern_dir is not done , it will be re-run!"
+			 echo "The pattern $pattern_dir is not done , it will be re-run!" >> RUN
+                      if(-e $pattern_dir) then
+                        else
+                          mkdir -p 		$pattern_dir
+                          cp -f ./run         	$pattern_dir
+            	          cp -f ./main_dir.csh    $pattern_dir
+            	          cp -f ./dump.v         	$pattern_dir
+            	          cp -f ./my_define.v    	$pattern_dir
+            	          cp -f ./my_local.p      $pattern_dir
+                        endif
+
+                        if ($j == "typical") then
+                                cat typical.v           > $pattern_dir/my_define_tmp.v
+                                cat my_define.v         >>$pattern_dir/my_define_tmp.v
+                                mv $pattern_dir/my_define_tmp.v $pattern_dir/my_define.v
+                        endif
+                        if ($j == "worst") then
+                                cat worst.v             > $pattern_dir/my_define_tmp.v
+                                cat my_define.v         >>$pattern_dir/my_define_tmp.v
+                                mv $pattern_dir/my_define_tmp.v $pattern_dir/my_define.v
+                        endif
+                        if ($j == "wlt") then
+                                cat wlt.v               > $pattern_dir/my_define_tmp.v
+                                cat my_define.v         >>$pattern_dir/my_define_tmp.v
+                                mv $pattern_dir/my_define_tmp.v $pattern_dir/my_define.v
+                        endif
+                        if ($j == "best") then
+                                cat best.v              > $pattern_dir/my_define_tmp.v
+                                cat my_define.v         >>$pattern_dir/my_define_tmp.v
+                                mv $pattern_dir/my_define_tmp.v $pattern_dir/my_define.v
+                        endif
+
+
+                        set cur_dir     = `pwd`
+                        cd $pattern_dir
+                        
+                        #echo	"define SDRAM_RESET_SKIP for SOUTH_BRDG patterns"
+                        echo	\`define SDRAM_RESET_SKIP	>> my_define.v
+                        
+                        #------------------------------------------------------
+                        #	Check if it is the uart3 patterns
+                        #------------------------------------------------------
+                        if ($i =~ *uart3*) then
+                          	echo "define UART3_TEST for uart3 patterns"
+                          	echo \`define UART3_TEST	>> my_define.v
+                        endif
+                        
+                        if($2 == "rsim") then
+                          	#set job_num = 30
+                          	$submit_arg run rsim $ip_sel $i s | tee -a  $cur_dir/$OUTPUT_FILE						
+                        else if ($2 == "coverage") then
+                          	#set job_num = 20
+                          	$submit_arg run rsim $ip_sel $i cov | tee -a  $cur_dir/$OUTPUT_FILE												
+                        else if ($2 =~ *pregsim*) then
+                          	# Need to include PMU in pregsim for IR pin input
+                          	#set job_num = 10
+                          	$submit_arg run pregsim $ip_sel $i | tee -a  $cur_dir/$OUTPUT_FILE						
+                        else if ($2 =~ *postgsim*) then
+                          	#set job_num = 20
+                          	$submit_arg run postgsim $ip_sel $i | tee -a  $cur_dir/$OUTPUT_FILE
+                        endif	
+                       
+                        cd $cur_dir
+                        echo "----- The Pattern: $pattern_dir submitted at `date`" >> $OUTPUT_FILE
+                        echo "----- The Pattern: $pattern_dir submitted at `date`"
+                        echo "" >> $OUTPUT_FILE
+                       
+                       #--------------------------------------------------------------
+                       # Check if user has more than 5 jobs in the queue, then pending the following jobs
+                       #--------------------------------------------------------------
+                        set n = `check_job`
+                        while ($n > $job_num)
+                              sleep 60                                # Wait for 60 seconds
+                              set n = `check_job`             # Check the submitted jobs
+                        end
+                      endif
+                      endif 
+                      #echo "--------------------------------------------------------------------------------" >> $CHECK_FILE
+                      #echo "----- my_define.v of pattern $pattern_dir -----" >> $CHECK_FILE
+                      #echo "--------------------------------------------------------------------------------" >> $CHECK_FILE
+		      #cat  $pattern_dir/my_define.v >> $CHECK_FILE
+                      #echo "" >> $CHECK_FILE
+                      #echo "" >> $CHECK_FILE
+                      #echo "--------------------------------------------------------------------------------" >> $CHECK_FILE
+                      #echo "----- my_local.p of pattern $pattern_dir -----" >> $CHECK_FILE
+                      #echo "--------------------------------------------------------------------------------" >> $CHECK_FILE
+		      #cat  $pattern_dir/my_local.p  >> $CHECK_FILE
+                      #echo "" >> $CHECK_FILE
+                      #echo "" >> $CHECK_FILE
+		  else
+		      echo "Input Error"
+		      echo "Command usage: c3921_gold_run  [run | check]"
+		  endif
+
+		endif
+
+	end		# end of the best/typical/worst mode loop
+end
+
+#------------------------------------------------------------------------------
+#	The end of the coverage command file
+#------------------------------------------------------------------------------
+#	echo "" 		>> $COV_CMD_FILE
+	echo "-output ./cov_work/CHIP" >>$COV_CMD_FILE
+#	echo "union all.cov"	>> $COV_CMD_FILE
+	echo "view_graphic"	>> $COV_CMD_FILE
+
+#==============================================================================
+# The different configuration test mode.
+#==============================================================================
+
+if (0) then
+foreach i 	(			\
+        # verilog/soc/north/chip_ver    \
+	# mips/soc/Test_mix		\
+	# mips/soc/mode_switch		\
+        mips/example                    \
+	)
+
+    foreach mode (	\
+                mode0   \
+                #mode1   \
+                #mode2  \
+                #mode3  \
+                #mode4  \
+                #erom    \
+                # sflash  \
+                # pflash  \
+                ejtag   \
+    	)
+	# S3329E5 only has 3 working MEM_CLK, 135, 90, 45MHz
+	foreach mem_f (		\
+		mem_clk00		\
+		mem_clk01		\
+		mem_clk10		\
+		mem_clk11		\
+                bypass     	\
+		)
+	    # S3329E5 only has 3 working CPU clock output.
+	    foreach cpu_f (	\
+		cpu_clk00		\
+		cpu_clk01		\
+		cpu_clk10		\
+		#cpu_clk11		\
+		)
+
+		#======================================================================
+		#	Run W/T/B case of the postgsim
+		#======================================================================
+		foreach j 	( 	\
+				#worst \
+				#best	\
+				typical	\
+				)
+		  set pattern_dir = gold/$i/$mode/$mem_f/$cpu_f/$j
+		  if ($1 == "run") then
+		      mkdir -p 		$pattern_dir
+		      cp -f run		$pattern_dir
+		      cp -f dump.v      $pattern_dir
+
+		      cat ./my_define.v		 > $pattern_dir/my_define.v
+		      cat ./parameter/$j.v   	>> $pattern_dir/my_define.v
+
+		      cat ./my_local.p		 > $pattern_dir/my_local.p
+		      cat ./parameter/$mode.p	>> $pattern_dir/my_local.p
+	              cat ./parameter/$mem_f.p  >> $pattern_dir/my_local.p
+		      cat ./parameter/$cpu_f.p  >> $pattern_dir/my_local.p
+
+
+		      set cur_dir	= `pwd`
+		      cd $pattern_dir
+
+		      if ($i =~ mips*) then
+		          submit $submit_arg run f $i $2 $3 | tee -a  $cur_dir/$OUTPUT_FILE
+		      else
+		          submit $submit_arg run chipset $i $2 $3 | tee -a  $cur_dir/$OUTPUT_FILE
+		      endif
+
+		      cd $cur_dir
+		      echo "----- The Pattern: $pattern_dir submitted at `date`" >> $OUTPUT_FILE
+		      echo "----- The Pattern: $pattern_dir submitted at `date`"
+		      echo "" >> $OUTPUT_FILE
+		  endif
+
+		  if($1 == "check") then
+                      echo "" >> $CHECK_FILE
+                      echo "" >> $CHECK_FILE
+                      echo "----- Checking the result of pattern $pattern_dir -----" >> $CHECK_FILE
+                      echo "----- Checking the result of pattern $pattern_dir -----"
+
+		      head $pattern_dir/server_info -n 2 >> $CHECK_FILE
+                      echo "" >> $CHECK_FILE
+                      echo "" >> $CHECK_FILE
+
+                      tail $pattern_dir/verilog.log -n 30 >> $CHECK_FILE
+                      grep Error_T2 $pattern_dir/verilog.log >> $CHECK_FILE
+                      grep Info $pattern_dir/verilog.log >> $CHECK_FILE
+                      echo "" >> $CHECK_FILE
+                      echo "" >> $CHECK_FILE
+
+                      cat  $pattern_dir/my_define.v >> $CHECK_FILE
+                      cat  $pattern_dir/my_local.p  >> $CHECK_FILE
+		  endif
+
+		end
+	    end
+	end
+    end
+end
+
+endif
+
+echo "=========== MIPS Gold rsim Finish ============" >> 	$OUTPUT_FILE
